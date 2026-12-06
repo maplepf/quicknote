@@ -3,8 +3,10 @@
 
     <application
         android:allowBackup="false"
-        android:label="记事本"
-        android:theme="@android:style/Theme.DeviceDefault.Light">
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:label="便签"
+        android:theme="@style/AppTheme">
 
         <activity
             android:name=".MainActivity"
@@ -17,6 +19,7 @@
 
         <activity
             android:name=".EditActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden"
             android:windowSoftInputMode="adjustResize" />
     </application>
 </manifest>

@@ -2,20 +2,22 @@ package com.example.quicknote;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.graphics.Color;
+import android.graphics.Canvas;
 import android.graphics.Matrix;
+import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
 import android.media.ExifInterface;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.InputType;
-import android.text.Spannable;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.style.AbsoluteSizeSpan;
@@ -25,10 +27,10 @@ import android.text.style.StyleSpan;
 import android.text.style.UnderlineSpan;
 import android.view.Gravity;
 import android.view.View;
-import android.widget.Button;
+import android.view.WindowManager;
 import android.widget.EditText;
-import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import org.json.JSONArray;
@@ -37,19 +39,57 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.util.Date;
+import java.util.HashSet;
 
 /**
- * 富文本编辑页：加粗/斜体/下划线/字号/颜色/插入图片。
+ * 横线纸风格的编辑页：加粗/斜体/下划线/字号/颜色/插入图片，自动保存。
  * 存储格式为 JSON：{"t":纯文本,"s":[[类型,起,止,值],...]}
  * 类型：0 粗体 1 斜体 2 下划线 3 字号(sp) 4 颜色 5 图片(值=文件路径)
  */
 public class EditActivity extends Activity {
     private static final int REQ_IMG = 1;
     private static final int FL = Spanned.SPAN_EXCLUSIVE_EXCLUSIVE;
-    private static final int DEFAULT_SIZE = 18;
+    private static final int DEFAULT_SIZE = 17;
+    private static final int PAPER = 0xFFFFFDF7;
+    private static final int LINE = 0xFFEFE8D6;
+    private static final int INK = 0xFF2B2B2B;
 
     private EditText et;
     private File file;
+    private boolean deleted;
+
+    /** 带横线的输入框，像一张信纸。 */
+    private class Lined extends EditText {
+        private final Paint p = new Paint();
+
+        Lined(Context c) {
+            super(c);
+            p.setColor(LINE);
+            p.setStrokeWidth(Math.max(1, dp(1)));
+        }
+
+        @Override
+        protected void onDraw(Canvas cv) {
+            if (getLayout() != null) {
+                int off = dp(5);
+                int left = getPaddingLeft();
+                int right = getWidth() - getPaddingRight();
+                int y = 0;
+                for (int i = 0; i < getLineCount(); i++) {
+                    y = getLineBounds(i, null) + off;
+                    cv.drawLine(left, y, right, y, p);
+                }
+                int lh = getLineHeight();
+                int limit = getHeight() + getScrollY();
+                while (y + lh < limit) {
+                    y += lh;
+                    cv.drawLine(left, y, right, y, p);
+                }
+            }
+            super.onDraw(cv);
+        }
+    }
 
     @Override
     protected void onCreate(Bundle b) {
@@ -59,35 +99,73 @@ public class EditActivity extends Activity {
         if (path == null) path = getIntent().getStringExtra("file");
         file = path != null ? new File(path)
                 : new File(MainActivity.notesDir(this), System.currentTimeMillis() + ".json");
+        boolean isNew = !file.exists();
+
+        getWindow().setStatusBarColor(PAPER);
+        getWindow().setNavigationBarColor(0xFFFFFFFF);
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                | (isNew ? WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE : 0));
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(PAPER);
 
-        LinearLayout bar = new LinearLayout(this);
-        bar.addView(btn("B", v -> toggle(0)));
-        bar.addView(btn("I", v -> toggle(1)));
-        bar.addView(btn("U", v -> toggle(2)));
-        bar.addView(btn("A-", v -> changeSize(-2)));
-        bar.addView(btn("A+", v -> changeSize(2)));
-        bar.addView(btn("颜色", v -> pickColor()));
-        bar.addView(btn("图片", v -> pickImage()));
-        HorizontalScrollView hs = new HorizontalScrollView(this);
-        hs.setHorizontalScrollBarEnabled(false);
-        hs.addView(bar);
-        root.addView(hs);
+        // 顶栏
+        LinearLayout top = new LinearLayout(this);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setPadding(dp(6), dp(2), dp(6), 0);
+        top.addView(label("‹", 32, INK, dp(14), v -> finish()));
+        top.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+        top.addView(label("分享", 15, 0xFF6B675F, dp(14), v -> share()));
+        top.addView(label("删除", 15, 0xFFD9534F, dp(14), v -> confirmDelete()));
+        root.addView(top, new LinearLayout.LayoutParams(-1, dp(48)));
 
-        et = new EditText(this);
+        TextView date = new TextView(this);
+        date.setTextSize(12);
+        date.setTextColor(0xFFB9B4A8);
+        date.setPadding(dp(22), dp(2), dp(22), dp(4));
+        long t = isNew ? System.currentTimeMillis() : file.lastModified();
+        date.setText(new java.text.SimpleDateFormat("yyyy年M月d日  HH:mm",
+                java.util.Locale.CHINA).format(new Date(t)));
+        root.addView(date);
+
+        // 正文
+        et = new Lined(this);
+        et.setSaveEnabled(false);
         et.setBackground(null);
         et.setGravity(Gravity.TOP | Gravity.START);
         et.setTextSize(DEFAULT_SIZE);
+        et.setTextColor(INK);
+        et.setHint("写点什么…");
+        et.setHintTextColor(0xFFC9C4B8);
+        et.setLineSpacing(dp(8), 1f);
         et.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
                 | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
-        et.setPadding(dp(16), dp(8), dp(16), dp(8));
-        et.setHint("在这里写点什么…");
+        et.setPadding(dp(22), dp(4), dp(22), dp(12));
         root.addView(et, new LinearLayout.LayoutParams(-1, 0, 1f));
+
+        // 底部工具栏
+        View div = new View(this);
+        div.setBackgroundColor(0xFFEEEAE0);
+        root.addView(div, new LinearLayout.LayoutParams(-1, 1));
+
+        LinearLayout bar = new LinearLayout(this);
+        bar.setBackgroundColor(0xFFFFFFFF);
+        bar.addView(tool("B", Typeface.BOLD, INK, v -> toggle(0)), tp());
+        bar.addView(tool("I", Typeface.ITALIC, INK, v -> toggle(1)), tp());
+        TextView u = tool("U", Typeface.NORMAL, INK, v -> toggle(2));
+        u.setPaintFlags(u.getPaintFlags() | Paint.UNDERLINE_TEXT_FLAG);
+        bar.addView(u, tp());
+        bar.addView(tool("A−", Typeface.NORMAL, INK, v -> changeSize(-2)), tp());
+        bar.addView(tool("A+", Typeface.NORMAL, INK, v -> changeSize(2)), tp());
+        bar.addView(tool("●", Typeface.NORMAL, MainActivity.ACCENT, v -> pickColor()), tp());
+        bar.addView(tool("图片", Typeface.NORMAL, INK, v -> pickImage()), tp());
+        root.addView(bar, new LinearLayout.LayoutParams(-1, dp(52)));
+
         setContentView(root);
 
-        if (file.exists()) load();
+        if (!isNew) load();
+        et.requestFocus();
     }
 
     @Override
@@ -99,25 +177,34 @@ public class EditActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
-        save();
+        if (!deleted) save();
     }
 
-    // ---------- 工具栏 ----------
-
-    private Button btn(String text, View.OnClickListener l) {
-        Button x = new Button(this);
-        x.setText(text);
-        x.setAllCaps(false);
-        x.setMinWidth(0);
-        x.setMinimumWidth(dp(56));
-        if (text.equals("B")) x.setTypeface(null, Typeface.BOLD);
-        if (text.equals("I")) x.setTypeface(null, Typeface.ITALIC);
-        x.setOnClickListener(l);
-        return x;
-    }
+    // ---------- 小组件 ----------
 
     private int dp(int v) {
         return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
+    }
+
+    private TextView label(String s, int sp, int color, int pad, View.OnClickListener l) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextSize(sp);
+        t.setTextColor(color);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(pad, 0, pad, 0);
+        t.setOnClickListener(l);
+        return t;
+    }
+
+    private TextView tool(String s, int style, int color, View.OnClickListener l) {
+        TextView t = label(s, 17, color, 0, l);
+        t.setTypeface(null, style);
+        return t;
+    }
+
+    private LinearLayout.LayoutParams tp() {
+        return new LinearLayout.LayoutParams(0, -1, 1f);
     }
 
     // ---------- 文字样式 ----------
@@ -203,12 +290,61 @@ public class EditActivity extends Activity {
     private void pickColor() {
         final int[] r = sel();
         if (r == null) return;
-        final String[] names = {"默认", "红", "橙", "绿", "蓝", "紫", "灰"};
-        final int[] cols = {0, 0xFFD32F2F, 0xFFF57C00, 0xFF388E3C, 0xFF1976D2, 0xFF7B1FA2, 0xFF757575};
-        new AlertDialog.Builder(this).setItems(names, (d, i) -> {
-            clear(4, r[0], r[1]);
-            if (i > 0) et.getText().setSpan(new ForegroundColorSpan(cols[i]), r[0], r[1], FL);
-        }).show();
+        final int[] cols = {0, 0xFFD32F2F, 0xFFF57C00, 0xFF2E9E5B, 0xFF1976D2, 0xFF7B1FA2, 0xFF8A8478};
+        final AlertDialog[] dlg = new AlertDialog[1];
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER);
+        row.setPadding(dp(12), dp(22), dp(12), dp(14));
+        for (final int col : cols) {
+            View v = new View(this);
+            GradientDrawable g = new GradientDrawable();
+            g.setShape(GradientDrawable.OVAL);
+            g.setColor(col == 0 ? 0xFFFFFFFF : col);
+            if (col == 0) g.setStroke(dp(2), 0xFFCCCCCC);
+            v.setBackground(g);
+            v.setOnClickListener(x -> {
+                clear(4, r[0], r[1]);
+                if (col != 0) {
+                    et.getText().setSpan(new ForegroundColorSpan(col), r[0], r[1], FL);
+                }
+                dlg[0].dismiss();
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(30), dp(30));
+            lp.setMargins(dp(4), 0, dp(4), 0);
+            row.addView(v, lp);
+        }
+        dlg[0] = new AlertDialog.Builder(this).setView(row).create();
+        dlg[0].show();
+    }
+
+    // ---------- 分享 / 删除 ----------
+
+    private String plain() {
+        return et.getText().toString().replace("￼", "").trim();
+    }
+
+    private void share() {
+        String s = plain();
+        if (s.isEmpty()) {
+            Toast.makeText(this, "内容为空", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Intent i = new Intent(Intent.ACTION_SEND);
+        i.setType("text/plain");
+        i.putExtra(Intent.EXTRA_TEXT, s);
+        startActivity(Intent.createChooser(i, "分享便签"));
+    }
+
+    private void confirmDelete() {
+        new AlertDialog.Builder(this)
+                .setMessage("删除这条便签？")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("删除", (d, w) -> {
+                    deleted = true;
+                    MainActivity.deleteNote(file);
+                    finish();
+                })
+                .show();
     }
 
     // ---------- 图片 ----------
@@ -233,7 +369,7 @@ public class EditActivity extends Activity {
         }
     }
 
-    /** 把所选图片缩小后复制到应用私有目录（长边 ≤1280，JPEG 85%），控制笔记体积。 */
+    /** 把所选图片缩小后复制到应用私有目录（长边 ≤1280，JPEG 85%），控制体积。 */
     private String importImage(Uri u) {
         try {
             int rot = 0;
@@ -279,7 +415,7 @@ public class EditActivity extends Activity {
         Bitmap bm = BitmapFactory.decodeFile(path);
         if (bm == null) return null;
         BitmapDrawable d = new BitmapDrawable(getResources(), bm);
-        int w = getResources().getDisplayMetrics().widthPixels - dp(32);
+        int w = getResources().getDisplayMetrics().widthPixels - dp(44);
         float r = Math.min(1f, (float) w / bm.getWidth());
         d.setBounds(0, 0, (int) (bm.getWidth() * r), (int) (bm.getHeight() * r));
         return d;
@@ -320,25 +456,45 @@ public class EditActivity extends Activity {
             et.setText(sb);
             et.setSelection(sb.length());
         } catch (Exception e) {
-            Toast.makeText(this, "笔记读取失败", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "便签读取失败", Toast.LENGTH_SHORT).show();
         }
+    }
+
+    private HashSet<String> imagesIn(File f) {
+        HashSet<String> set = new HashSet<>();
+        try {
+            JSONArray a = new JSONObject(MainActivity.read(f)).optJSONArray("s");
+            if (a != null) {
+                for (int i = 0; i < a.length(); i++) {
+                    JSONArray s = a.getJSONArray(i);
+                    if (s.getInt(0) == 5) set.add(s.getString(3));
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return set;
     }
 
     private void save() {
         if (et == null) return;
         Editable ed = et.getText();
         if (ed.toString().trim().isEmpty()) {
-            file.delete();
+            MainActivity.deleteNote(file);
             return;
         }
         try {
+            HashSet<String> old = file.exists() ? imagesIn(file) : new HashSet<String>();
+            HashSet<String> now = new HashSet<>();
             JSONArray arr = new JSONArray();
             for (Object sp : ed.getSpans(0, ed.length(), Object.class)) {
                 int a = ed.getSpanStart(sp), z = ed.getSpanEnd(sp);
                 if (a >= z) continue;
                 if (sp instanceof ImageSpan) {
                     String src = ((ImageSpan) sp).getSource();
-                    if (src != null) arr.put(new JSONArray().put(5).put(a).put(z).put(src));
+                    if (src != null) {
+                        arr.put(new JSONArray().put(5).put(a).put(z).put(src));
+                        now.add(src);
+                    }
                 } else {
                     int k = kindOf(sp);
                     if (k >= 0) arr.put(new JSONArray().put(k).put(a).put(z).put(valOf(sp)));
@@ -347,6 +503,10 @@ public class EditActivity extends Activity {
             JSONObject o = new JSONObject().put("t", ed.toString()).put("s", arr);
             try (FileOutputStream fo = new FileOutputStream(file)) {
                 fo.write(o.toString().getBytes("UTF-8"));
+            }
+            // 清理已从笔记中删除的图片文件
+            for (String p : old) {
+                if (!now.contains(p)) new File(p).delete();
             }
         } catch (Exception ignored) {
         }
